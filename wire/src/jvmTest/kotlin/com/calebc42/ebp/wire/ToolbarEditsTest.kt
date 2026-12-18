@@ -177,4 +177,59 @@ class ToolbarEditsTest {
                 line, demote(promote(line)))
         }
     }
+
+    @Test
+    fun headingAndTodoInferSectionDepthAndChangeLevelWithoutDuplicatingStars() {
+        // Empty document defaults to level 1.
+        val h1 = ToolbarEdits.lineOp("heading", caret("", 0))!!
+        assertEquals("* ", h1.text)
+        assertEquals(2, h1.selStart)
+
+        // Under a level-2 heading, blank and prose lines inherit depth 2.
+        val doc = "** Project\nBody\n"
+        val sub = ToolbarEdits.lineOp("todo", caret(doc, doc.length))!!
+        assertEquals("** Project\nBody\n** TODO ", sub.text)
+        assertEquals(sub.text.length, sub.selStart)
+
+        val prose = ToolbarEdits.lineOp("heading", caret("** Project\nWrite spec", 15))!!
+        assertEquals("** Project\n** Write spec", prose.text)
+
+        // On an existing heading, `todo` toggles TODO without duplicating stars.
+        val addedTodo = ToolbarEdits.lineOp("todo", caret("** Write spec", 5))!!
+        assertEquals("** TODO Write spec", addedTodo.text)
+        val removedTodo = ToolbarEdits.lineOp("todo", addedTodo)!!
+        assertEquals("** Write spec", removedTodo.text)
+
+        // On a non-blank heading, `heading` opens a sibling heading line below.
+        val sibling = ToolbarEdits.lineOp("heading", caret("** Write spec\nBody", 6))!!
+        assertEquals("** Write spec\n** \nBody", sibling.text)
+        assertEquals("** Write spec\n** ".length, sibling.selStart)
+
+        // Level-setting ops replace leading stars instead of prepending a second run.
+        val relevel = ToolbarEdits.lineOp("heading-4", caret("** TODO Write spec", 10))!!
+        assertEquals("**** TODO Write spec", relevel.text)
+        val todoLevel = ToolbarEdits.lineOp("todo-3", caret("* Write spec", 4))!!
+        assertEquals("*** TODO Write spec", todoLevel.text)
+    }
+
+    @Test
+    fun matchesContextRecognizesHeadingListOutlineTableAndSelection() {
+        val doc = "* Heading\n  - list item\n| a | b |\nplain prose"
+        assert(ToolbarEdits.matchesContext("heading", caret(doc, 2)))
+        assert(!ToolbarEdits.matchesContext("list", caret(doc, 2)))
+        assert(ToolbarEdits.matchesContext("outline", caret(doc, 2)))
+
+        assert(!ToolbarEdits.matchesContext("heading", caret(doc, 14)))
+        assert(ToolbarEdits.matchesContext("list", caret(doc, 14)))
+        assert(ToolbarEdits.matchesContext("outline", caret(doc, 14)))
+
+        assert(ToolbarEdits.matchesContext("table", caret(doc, 26)))
+        assert(!ToolbarEdits.matchesContext("outline", caret(doc, 26)))
+
+        assert(!ToolbarEdits.matchesContext("heading", caret(doc, 38)))
+        assert(!ToolbarEdits.matchesContext("outline", caret(doc, 38)))
+        assert(!ToolbarEdits.matchesContext("selection", caret(doc, 38)))
+        assert(ToolbarEdits.matchesContext("selection", ToolbarEdit(doc, 34, 39)))
+        assert(ToolbarEdits.matchesContext("", caret(doc, 38)))
+    }
 }

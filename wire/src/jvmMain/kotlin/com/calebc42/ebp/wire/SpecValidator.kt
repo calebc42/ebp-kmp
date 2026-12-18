@@ -44,6 +44,8 @@ private val TOOLBAR_OPS = setOf("snippet", "on_tap", "menu", "command", "line")
 // SPEC 17.7 (amendment #61): the ${input:...} placeholder — at most one per snippet.
 private val INPUT_TOKEN = Regex("""\$\{input:""")
 private val TOOLBAR_PLACEMENTS = setOf("cursor", "line-start", "block")
+private val TOOLBAR_BARS = setOf("top", "bottom")
+private val TOOLBAR_CONTEXTS = setOf("heading", "list", "outline", "table", "selection")
 
 // SPEC 17.5: the closed canvas-op shapes — required members per known op.
 // An UNKNOWN op is skipped at render, never rejected (SPEC 17.5).
@@ -450,12 +452,14 @@ object SpecValidator {
                           advertisedBuiltins: Set<String>? = null,
                           advertisedFeatures: Set<String>? = null,
                           nodeVocabulary: NodeVocabulary = EBP_NODE_VOCABULARY,
-                          offlineWakeGranted: Boolean = false) {
+                          offlineWakeGranted: Boolean = false,
+                          advertisedMembers: ProfileMemberSupport? = null) {
         val statefuls = validateSurfaceSpec(staleSpec, "stale_spec",
             maxCaptureFields, maxChartPoints, maxCanvasOps,
             maxRichSpans, maxTableCells, advertisedTypes, advertisedBuiltins,
             advertisedFeatures, nodeVocabulary,
-            offlineWakeGranted = offlineWakeGranted)
+            offlineWakeGranted = offlineWakeGranted,
+            advertisedMembers = advertisedMembers)
         if (statefuls.isNotEmpty())
             throw ContentInvalid("stale_spec", "stateful nodes are prohibited in stale_spec")
         if (("views" in (staleSpec as JsonObject)) != primaryIsMultiView)
@@ -1481,6 +1485,12 @@ object SpecValidator {
         val row = ctx.nodeVocabulary.schema[t]
             ?: return // SPEC 16.2: unknown types degrade
         ctx.nodeVocabulary.extensionOwner(t)?.let(ctx.activeExtensions::add)
+        // SPEC 17.3: new edge hooks never inherit legacy whole-schema support.
+        if (t == "lazy_column" && ctx.advertisedTypes != null && ctx.advertisedMembers == null) {
+            for (hook in listOf("on_start_reached", "on_end_reached")) {
+                if (hook in node) throw ContentInvalid("$path.$hook", "list edge hook requires explicit advertisement")
+            }
+        }
         ctx.advertisedMembers?.let { support ->
             val nodeMembers = support.nodes[t]
                 ?: throw ContentInvalid(path, "target member map omits node type $t")
@@ -2623,10 +2633,11 @@ object SpecValidator {
      * SPEC 17.7: editor.toolbar is a registered identifier (profile-features
      * gating happens at the engine's profile check) or an array of
      * ToolbarItems: label or icon, exactly one primary operation, `menu` of
-     * non-menu items, `long_press` exactly one non-menu operation, placement
-     * from the closed set. An unrecognized `line` VALUE is a render no-op,
-     * never a reject. A `command` op requires a synchronized editor
-     * (document present).
+     * non-menu items, `long_press` with one operation (including a one-level
+     * `menu` of non-menu items, without nested `long_press`), and `placement`,
+     * `bar`, and `context` from their closed sets. An unrecognized `line`
+     * VALUE is a render no-op, never a reject. A `command` op requires a
+     * synchronized editor (document present).
      */
     private fun validateToolbar(toolbar: JsonElement?, path: String, hasDocument: Boolean) {
         val named = toolbar?.asStringOrNull()
@@ -2640,18 +2651,15 @@ object SpecValidator {
         for (i in items.indices)
             validateToolbarItem(items[i] as? JsonObject
                 ?: throw ContentInvalid("$path[$i]", "must be a ToolbarItem object"),
-                "$path[$i]", hasDocument, allowMenu = true)
+                "$path[$i]", hasDocument, allowMenu = true, allowLongPress = true)
     }
 
     private fun validateToolbarItem(item: JsonObject, path: String,
                                     hasDocument: Boolean, allowMenu: Boolean,
-                                    // SPEC 17.7: `long_press` is "exactly one
-                                    // non-menu OPERATION" — an op plist, not a
-                                    // nested item, so it carries no label/icon.
-                                    // Requiring one here rejected every toolbar
-                                    // whose long-press was authored to spec
-                                    // (found by the JA-5 device gate: the org
-                                    // toolbar's [%] and <${date}> variants).
+                                    allowLongPress: Boolean = false,
+                                    // SPEC 17.7: `long_press` is an operation
+                                    // object, not a labeled button, so it
+                                    // requires no top-level label/icon.
                                     isLongPress: Boolean = false) {
         if (!isLongPress && "label" !in item && "icon" !in item)
             throw ContentInvalid(path, "ToolbarItem needs label or icon")
@@ -2668,7 +2676,7 @@ object SpecValidator {
                 for (j in sub.indices)
                     validateToolbarItem(sub[j] as? JsonObject
                         ?: throw ContentInvalid("$path.menu[$j]", "must be a ToolbarItem"),
-                        "$path.menu[$j]", hasDocument, allowMenu = false)
+                        "$path.menu[$j]", hasDocument, allowMenu = false, allowLongPress = false)
             }
             "command" -> {
                 val c = item.stringOrNull("command")
@@ -2692,11 +2700,17 @@ object SpecValidator {
         }
         if ("placement" in item && !item["placement"].isOneOf(TOOLBAR_PLACEMENTS))
             throw ContentInvalid("$path.placement", "must be cursor|line-start|block")
+        if ("bar" in item && !item["bar"].isOneOf(TOOLBAR_BARS))
+            throw ContentInvalid("$path.bar", "must be top|bottom")
+        if ("context" in item && !item["context"].isOneOf(TOOLBAR_CONTEXTS))
+            throw ContentInvalid("$path.context", "must be heading|list|outline|table|selection")
         if ("long_press" in item) {
+            if (!allowLongPress)
+                throw ContentInvalid("$path.long_press", "long_press must not be nested")
             val lp = item.objOrNull("long_press")
                 ?: throw ContentInvalid("$path.long_press", "must be an object")
             validateToolbarItem(lp, "$path.long_press", hasDocument,
-                allowMenu = false, isLongPress = true)
+                allowMenu = true, allowLongPress = false, isLongPress = true)
         }
     }
 

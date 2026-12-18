@@ -350,6 +350,20 @@ class CapabilityTest {
             },
             "app.launch" to buildJsonObject { put("package", "example.app") },
             "apps.list" to buildJsonObject { put("cursor", "a.app"); put("limit", 2) },
+            "usage.stats" to buildJsonObject { put("start_ms", 1_000L); put("end_ms", 2_000L); put("limit", 10) },
+            "calendar.events" to buildJsonObject { put("start_ms", 1_000L); put("end_ms", 2_000L); put("limit", 10) },
+            "health.steps" to buildJsonObject { put("start_ms", 1_000L); put("end_ms", 2_000L) },
+            "file.stage" to buildJsonObject {
+                put("id", "stage-1")
+                put("offset", 0L)
+                put("data_base64", png)
+            },
+            "file.open" to buildJsonObject {
+                put("name", "diagram.png")
+                put("mime", "image/png")
+                put("mode", "view")
+                put("data_base64", png)
+            },
             "shortcut.pin" to buildJsonObject {
                 put("id", "pin")
                 put("label", "Pinned")
@@ -457,6 +471,41 @@ class CapabilityTest {
                 put("class_name", "ExampleActivity")
             })
         }.isSuccess)
+        assertFalse(runCatching {
+            CapabilityCatalog.validateArgs("file.open", buildJsonObject {
+                put("name", "../escape.png")
+                put("mime", "image/png")
+                put("data_base64", "iVBORw0KGgo=")
+            })
+        }.isSuccess)
+        assertFalse(runCatching {
+            CapabilityCatalog.validateArgs("file.open", buildJsonObject {
+                put("name", "diagram.png")
+                put("mime", "not-a-mime")
+                put("data_base64", "iVBORw0KGgo=")
+            })
+        }.isSuccess)
+        assertFalse(runCatching {
+            CapabilityCatalog.validateArgs("file.open", buildJsonObject {
+                put("name", "diagram.png")
+                put("mime", "image/png")
+                put("data_base64", "iVBORw0KGgo=")
+                put("staged_id", "stage-1")
+            })
+        }.isSuccess)
+        assertFalse(runCatching {
+            CapabilityCatalog.validateArgs("file.open", buildJsonObject {
+                put("name", "diagram.png")
+                put("mime", "image/png")
+            })
+        }.isSuccess)
+        CapabilityCatalog.validateArgs("file.open", buildJsonObject {
+            put("name", "diagram.png")
+            put("mime", "image/png")
+            put("mode", "send")
+            put("title", "Share diagram")
+            put("staged_id", "stage-1")
+        })
     }
 
     @Test
@@ -532,6 +581,79 @@ class CapabilityTest {
         }.isSuccess)
         assertFalse(runCatching {
             CapabilityCatalog.validateResult("vibrate", buildJsonObject { put("private", true) })
+        }.isSuccess)
+    }
+
+    @Test
+    fun usageStatsArgsAndResultsAreValidated() {
+        CapabilityCatalog.validateArgs(
+            "usage.stats",
+            buildJsonObject {
+                put("start_ms", 1_000L)
+                put("end_ms", 2_000L)
+                put("limit", 10)
+            },
+        )
+        assertFalse(runCatching {
+            CapabilityCatalog.validateArgs(
+                "usage.stats",
+                buildJsonObject {
+                    put("start_ms", 2_000L)
+                    put("end_ms", 2_000L)
+                },
+            )
+        }.isSuccess)
+        assertFalse(runCatching {
+            CapabilityCatalog.validateArgs(
+                "usage.stats",
+                buildJsonObject {
+                    put("start_ms", 1_000L)
+                    put("end_ms", 2_000L)
+                    put("limit", 101)
+                },
+            )
+        }.isSuccess)
+
+        CapabilityCatalog.validateResult(
+            "usage.stats",
+            buildJsonObject {
+                put("total_ms", 90_000L)
+                put("total_launches", 5)
+                put("apps", buildJsonArray {
+                    add(buildJsonObject {
+                        put("package", "org.gnu.emacs")
+                        put("label", "Emacs")
+                        put("foreground_ms", 60_000L)
+                        put("launch_count", 3)
+                    })
+                    add(buildJsonObject {
+                        put("package", "com.calebc42.jetpacs.companion")
+                        put("label", "Jetpacs")
+                        put("foreground_ms", 30_000L)
+                        put("launch_count", 2)
+                    })
+                })
+            },
+        )
+        assertFalse(runCatching {
+            CapabilityCatalog.validateResult(
+                "usage.stats",
+                buildJsonObject {
+                    put("total_ms", 90_000L)
+                    put("apps", buildJsonArray {
+                        add(buildJsonObject {
+                            put("package", "a.app")
+                            put("label", "A")
+                            put("foreground_ms", 10_000L)
+                        })
+                        add(buildJsonObject {
+                            put("package", "b.app")
+                            put("label", "B")
+                            put("foreground_ms", 20_000L)
+                        })
+                    })
+                },
+            )
         }.isSuccess)
     }
 }

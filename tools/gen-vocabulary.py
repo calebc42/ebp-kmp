@@ -331,6 +331,7 @@ val RENDERER_PROFILE_OPTIONAL: Set<String> = {kt_set(contract["renderer_profile_
 val RENDERER_MEMBER_SUPPORT_REQUIRED: Set<String> = {kt_set(contract["renderer_profile_schema"]["members"]["required"])}
 val RENDERER_PROFILE_LIMIT_MEMBERS: Set<String> = {kt_set(contract["renderer_profile_schema"]["limits"]["optional"])}
 
+val APP_SURFACE_MEMBERS: Set<String> = {kt_set(contract["surface_spec_variants"]["app"]["required"] + contract["surface_spec_variants"]["app"]["optional"])}
 val WIDGET_SURFACE_REQUIRED: Set<String> = {kt_set(contract["surface_spec_variants"]["widget"]["required"])}
 val WIDGET_SURFACE_OPTIONAL: Set<String> = {kt_set(contract["surface_spec_variants"]["widget"]["optional"])}
 val WIDGET_SIZE_VARIANT_REQUIRED: Set<String> = {kt_set(contract["widget_size_variant_schema"]["required"])}

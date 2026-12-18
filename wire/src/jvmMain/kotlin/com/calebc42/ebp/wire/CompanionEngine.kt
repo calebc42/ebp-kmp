@@ -92,6 +92,7 @@ class CompanionEngine(
         ),
         widgetFeatures = featuresFromProfiles(config.surfaceProfiles, "widget"),
         widgetMembers = memberSupportFromProfiles(config.surfaceProfiles, "widget"),
+        appMembers = memberSupportFromProfiles(config.surfaceProfiles, "app"),
         tileBuiltins = builtinsFromProfiles(config.surfaceProfiles, "tile"),
         tileFeatures = featuresFromProfiles(config.surfaceProfiles, "tile"),
         maxWidgetNodes = targetLimitsFromProfiles(config.surfaceProfiles, "widget")
@@ -348,6 +349,7 @@ class CompanionEngine(
         if (dialogs.isNotEmpty()) {
             val ids = dialogs.keys.toList()
             dialogs.clear()
+            dialogStyles.clear()
             dialogEditors.clear() // sessions die with the connection anyway
             dialogDefaults.clear()
             dialogPasswordFields.clear()
@@ -1142,6 +1144,7 @@ class CompanionEngine(
         when (method) {
             "surface.update" -> handleSurfaceUpdate(id, params)
             "surface.data" -> handleSurfaceData(id, params)
+            "surface.patch" -> handleSurfacePatch(id, params)
             "surface.remove" -> handleSurfaceRemove(id, params)
             "queue.replay" -> handleQueueReplay(id)
             "dialog.show" -> handleDialogShow(id, params)
@@ -1306,7 +1309,7 @@ class CompanionEngine(
             ?.content?.toLongOrNull()
             ?.takeIf { it in 0..9_007_199_254_740_991L } // SPEC 4.2
 
-    private fun handleSurfaceUpdate(id: JsonElement, params: JsonObject) {
+    private fun handleSurfaceUpdate(id: JsonElement, params: JsonObject, method: String = "surface.update") {
         val surface = params.stringOrNull("surface")
         val revision = surfaceRevision(params["revision"])
         val spec = params.objOrNull("spec")
@@ -1394,7 +1397,7 @@ class CompanionEngine(
                     buildJsonObject { put("path", "data"); put("reason", "must be an object") },
                 )
             } else null
-            observed("surface.update", surface) { stages ->
+            observed(method, surface) { stages ->
                 val result = surfaces.update(
                     surface, revision, spec,
                     params.objOrNull("stale_spec"),
@@ -1425,6 +1428,43 @@ class CompanionEngine(
             // reconciled drafts are durable. SurfaceStore has restored the
             // prior in-memory state, so the request can be retried safely.
             respondError(id, -32603, "Storage failed", "internal-error")
+        }
+    }
+
+    /** SPEC 13.9: resolve section IDs, then reuse complete snapshot admission. */
+    private fun handleSurfacePatch(id: JsonElement, params: JsonObject) {
+        if ("surface.patch" !in featuresFromProfiles(config.surfaceProfiles, "app").orEmpty())
+            return respondError(id, -32601, "Method not found", "method-not-found")
+        val surface = params.stringOrNull("surface")
+        val revision = surfaceRevision(params["revision"])
+        val base = surfaceRevision(params["base_revision"])
+        val replacements = params.arrOrNull("replacements")
+        if (surface == null || revision == null || base == null || replacements == null ||
+            params.keys != setOf("surface", "revision", "base_revision", "replacements"))
+            return respondError(id, -32602, "Invalid params", "invalid-params")
+        try {
+            if (!surfaces.isValidSurfaceId(surface) || surfaces.namespace(surface) != "app")
+                throw ContentInvalid("surface", "section patches require an app surface")
+            val floor = surfaces.revisionOf(surface)
+                ?: throw ContentInvalid("surface", "no present snapshot to patch")
+            if (revision <= floor) {
+                respondResult(id, buildJsonObject {
+                    put("status", "stale"); put("revision", floor); put("present", true)
+                })
+                return
+            }
+            val update = surfaces.sectionUpdate(surface, revision, base, replacements)
+            val body = buildJsonObject {
+                put("jsonrpc", "2.0"); put("id", id); put("method", "surface.update"); put("params", update)
+            }
+            if (JsonPointer.depth(body) > WireLimits.MAX_JSON_DEPTH)
+                throw ContentInvalid("replacements", "reconstructed snapshot exceeds max_json_depth")
+            if (body.toString().toByteArray(Charsets.UTF_8).size > WireLimits.MAX_BODY_OCTETS)
+                throw ContentInvalid("replacements", "reconstructed snapshot exceeds max_frame_bytes")
+            handleSurfaceUpdate(id, update, "surface.patch")
+        } catch (e: ContentInvalid) {
+            respondError(id, 1201, "Invalid content", "content-invalid",
+                buildJsonObject { put("path", e.path); put("reason", e.reason) })
         }
     }
 
@@ -1748,6 +1788,7 @@ class CompanionEngine(
                 val cancelId = params["id"]
                 val entry = dialogs.entries.find { it.value == cancelId } ?: return
                 dialogs.remove(entry.key)
+                dialogStyles.remove(entry.key)
                 closeDialogEditors(entry.key)
                 dialogDefaults.remove(entry.key)
                 dialogPasswordFields.remove(entry.key)
@@ -3112,6 +3153,12 @@ class CompanionEngine(
     // a string id stays a string, an integer stays an integer (SPEC 7.2), and
     // rpc.cancel's lookup uses JsonElement data-class equality so 5 != "5".
     private val dialogs = LinkedHashMap<String, JsonElement>()
+    private val dialogStyles = LinkedHashMap<String, String>()
+
+    /** SPEC 18.1: normalized presentation style (`dialog`, `sheet`, or `sheet_full`)
+     * of an outstanding dialog; unrecognized values fall back to `dialog`. */
+    @Synchronized
+    fun dialogStyle(dialogId: String): String = dialogStyles[dialogId] ?: "dialog"
 
     /** Present hook: (dialog_id, spec) to show; (dialog_id, null) to
      * dismiss. What the dialog contains is the application's; the request
@@ -3160,6 +3207,7 @@ class CompanionEngine(
                 // advertised node_types — an app-only type (chart/editor/
                 // scaffold) degrades instead of rendering + dispatching here.
                 advertisedTypes = nodeTypesFromProfiles(config.surfaceProfiles, "dialog"),
+                advertisedMembers = memberSupportFromProfiles(config.surfaceProfiles, "dialog"),
                 // SPEC 14.2 (LD-17): a builtin outside the dialog profile's
                 // advertised set is an invalid context here — e.g. a
                 // clipboard.copy in a dialog rejects the document.
@@ -3202,6 +3250,11 @@ class CompanionEngine(
         }
         // SPEC 18.1: held outstanding — no reply until a builtin or cancel.
         dialogs[dialogId] = id
+        val rawStyle = params.stringOrNull("style")
+        dialogStyles[dialogId] = when (rawStyle) {
+            "sheet", "sheet_full" -> rawStyle
+            else -> "dialog"
+        }
         // T3/LD-3: keep the authored defaults this validation just computed.
         // They were discarded, so `capture_fields` had nothing to fall back
         // to and invented `""` for any field the user had not touched — an
@@ -3335,6 +3388,7 @@ class CompanionEngine(
             return
         }
         dialogs.remove(dialogId)
+        dialogStyles.remove(dialogId)
         closeDialogEditors(dialogId)
         dialogDefaults.remove(dialogId)
         dialogPasswordFields.remove(dialogId)
@@ -3346,6 +3400,7 @@ class CompanionEngine(
     @Synchronized
     fun completeDialogDismiss(dialogId: String) {
         val reqId = dialogs.remove(dialogId) ?: return
+        dialogStyles.remove(dialogId)
         closeDialogEditors(dialogId)
         dialogDefaults.remove(dialogId)
         dialogPasswordFields.remove(dialogId)

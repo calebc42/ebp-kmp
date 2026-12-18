@@ -440,11 +440,41 @@ class SpecValidatorCompletenessTest {
                 add(buildJsonObject { put("label", "N"); putJsonArray("menu") {} })
             }
         }), "non-menu")
-        // long_press carries exactly one non-menu operation.
+        // long_press MAY carry a one-level menu of non-menu items (amendment #213),
+        // and rejects a nested menu or nested long_press inside it.
+        accepts(toolbar(buildJsonObject {
+            put("label", "H"); put("line", "heading"); put("bar", "bottom")
+            putJsonObject("long_press") {
+                putJsonArray("menu") {
+                    add(buildJsonObject { put("label", "H 1"); put("line", "heading-1") })
+                }
+            }
+        }))
         rejects(toolbar(buildJsonObject {
             put("label", "X"); put("snippet", "s")
-            putJsonObject("long_press") { put("label", "L"); putJsonArray("menu") {} }
+            putJsonObject("long_press") {
+                putJsonArray("menu") {
+                    add(buildJsonObject { put("label", "N"); putJsonArray("menu") {} })
+                }
+            }
         }), "non-menu")
+        rejects(toolbar(buildJsonObject {
+            put("label", "X"); put("snippet", "s")
+            putJsonObject("long_press") {
+                put("snippet", "y")
+                putJsonObject("long_press") { put("snippet", "z") }
+            }
+        }), "long_press")
+        rejects(toolbar(buildJsonObject {
+            put("label", "X"); put("snippet", "s"); put("bar", "middle")
+        }), "top|bottom")
+        rejects(toolbar(buildJsonObject {
+            put("label", "X"); put("snippet", "s"); put("context", "paragraph")
+        }), "heading|list|outline|table|selection")
+        accepts(toolbar(buildJsonObject {
+            put("label", "X"); put("line", "promote")
+            put("bar", "bottom"); put("context", "outline")
+        }))
         // SPEC 17.7: long_press is an OP PLIST — no label/icon required
         // (the JA-5 device gate: rejecting bare ops killed every toolbar
         // whose long-press was authored to spec).

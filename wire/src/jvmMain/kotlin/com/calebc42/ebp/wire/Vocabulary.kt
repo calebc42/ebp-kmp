@@ -162,6 +162,7 @@ val RENDERER_PROFILE_OPTIONAL: Set<String> = setOf("members", "limits")
 val RENDERER_MEMBER_SUPPORT_REQUIRED: Set<String> = setOf("universal", "nodes", "semantics", "surface")
 val RENDERER_PROFILE_LIMIT_MEMBERS: Set<String> = setOf("max_nodes", "max_lazy_items", "max_node_depth", "max_size_variants", "max_remote_views_bytes")
 
+val APP_SURFACE_MEMBERS: Set<String> = setOf("views", "initial_view")
 val WIDGET_SURFACE_REQUIRED: Set<String> = setOf("title", "body")
 val WIDGET_SURFACE_OPTIONAL: Set<String> = setOf("empty", "header_action", "size_variants")
 val WIDGET_SIZE_VARIANT_REQUIRED: Set<String> = setOf("min_width", "min_height", "body")
@@ -239,6 +240,8 @@ val ENUMS: Map<String, Set<String>> = mapOf(
     "notification.priority" to setOf("min", "low", "default", "high", "max"),
     "diagnostic.severity" to setOf("error", "warning", "info", "hint"),
     "toolbar.placement" to setOf("cursor", "line-start", "block"),
+    "toolbar.bar" to setOf("top", "bottom"),
+    "toolbar.context" to setOf("heading", "list", "outline", "table", "selection"),
     "button.size" to setOf("xsmall", "small", "medium", "large", "xlarge"),
     "button.shape" to setOf("round", "square"),
     "icon_button.variant" to setOf("filled", "tonal", "outlined"),
@@ -373,7 +376,7 @@ val STATEFUL_NODE_TYPES: Set<String> = setOf(
     // `checked` is present — see the `editor` precedent.
     "button", "icon_button")
 
-val ACTION_HOOK_KEYS: Set<String> = setOf("on_tap", "on_change", "on_submit", "on_save", "on_enter", "on_pick", "on_reorder", "on_refresh", "on_back", "on_sheet_change", "on_expand_change", "on_long_tap", "on_add_row", "on_add_col", "on_day_tap", "on_month_change", "on_point_tap", "on_trigger", "on_search", "on_action", "header_action")
+val ACTION_HOOK_KEYS: Set<String> = setOf("on_tap", "on_change", "on_submit", "on_save", "on_enter", "on_pick", "on_reorder", "on_refresh", "on_back", "on_sheet_change", "on_expand_change", "on_long_tap", "on_add_row", "on_add_col", "on_day_tap", "on_month_change", "on_point_tap", "on_trigger", "on_search", "on_action", "header_action", "on_start_reached", "on_end_reached")
 
 val OFFLINE_POLICIES: Set<String> = setOf("drop", "queue", "wake")
 const val OFFLINE_DEFAULT = "drop"
@@ -393,7 +396,7 @@ val NODE_SCHEMA: Map<String, NodeRow> = mapOf(
     "flow_row" to NodeRow(setOf("children"), setOf("spacing", "run_spacing", "align", "arrange")),
     "box" to NodeRow(setOf("children"), setOf("alignment", "on_tap", "on_long_tap")),
     "surface" to NodeRow(setOf("children"), setOf("color", "shape", "elevation", "shadow_elevation")),
-    "lazy_column" to NodeRow(setOf("children"), setOf("spacing", "content_padding")),
+    "lazy_column" to NodeRow(setOf("children"), setOf("spacing", "content_padding", "on_start_reached", "on_end_reached")),
     "variant_host" to NodeRow(setOf("id", "value", "variants"), setOf()),
     "spacer" to NodeRow(setOf(), setOf()),
     "divider" to NodeRow(setOf(), setOf("color", "thickness")),

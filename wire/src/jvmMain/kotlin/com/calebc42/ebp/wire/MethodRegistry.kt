@@ -27,6 +27,7 @@ val METHOD_REGISTRY: Map<String, MethodSpec> = mapOf(
     // SPEC 13.1 (#141): explicit floor retirement; the apply lands with RF-3+.
     "surface.release" to MethodSpec(Sender.EMACS, true, R),
     // SPEC 13.8.4 (#194): a data patch is an ordinary revisioned mutation.
+    "surface.patch" to MethodSpec(Sender.EMACS, true, SR),
     "surface.data" to MethodSpec(Sender.EMACS, true, SR),
     "queue.replay" to MethodSpec(Sender.EMACS, true, SR),
     "event.action" to MethodSpec(Sender.COMPANION, true, SR),

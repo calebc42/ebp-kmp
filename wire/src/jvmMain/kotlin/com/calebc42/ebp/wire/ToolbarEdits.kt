@@ -20,6 +20,20 @@ data class ToolbarEdit(val text: String, val selStart: Int, val selEnd: Int) {
 // like `*bold* text` is treated as an outline heading and corrupted.
 private val HEADING_1PLUS = Regex("""^\*+ """)
 private val HEADING_2PLUS = Regex("""^\*\*+ """)
+private val LIST_ORDERED = Regex("""\d+[.)] .*""")
+
+private fun isListLine(line: String): Boolean = line.trimStart().let {
+    it.startsWith("- ") || it.startsWith("+ ") ||
+        (line.startsWith(" ") && it.startsWith("* ")) ||
+        LIST_ORDERED.matches(it)
+}
+
+/** Count of leading `*` characters followed by a space at column 0, or 0. */
+private fun leadingHeadingStars(line: String): Int {
+    var count = 0
+    while (count < line.length && line[count] == '*') count++
+    return if (count > 0 && count < line.length && line[count] == ' ') count else 0
+}
 
 object ToolbarEdits {
 
@@ -164,7 +178,27 @@ object ToolbarEdits {
         return ToolbarEdit.caret(newText, pos)
     }
 
-    // ---------------------------------------------------- line ops (17.7)
+    // ---------------------------------------------- context + line ops (17.7)
+
+    /**
+     * SPEC 17.7 receiver-local visibility predicate for `ToolbarItem.context`.
+     * Empty/absent matches everywhere; unknown values degrade to visible.
+     */
+    fun matchesContext(context: String, edit: ToolbarEdit): Boolean {
+        if (context.isEmpty()) return true
+        if (context == "selection") return edit.selStart != edit.selEnd
+        val text = edit.text
+        val cursor = edit.selStart.coerceIn(0, text.length)
+        val (ls, le) = lineBounds(text, cursor)
+        val line = text.substring(ls, le)
+        return when (context) {
+            "heading" -> HEADING_1PLUS.containsMatchIn(line)
+            "list" -> isListLine(line)
+            "outline" -> HEADING_1PLUS.containsMatchIn(line) || isListLine(line)
+            "table" -> line.trimStart().startsWith("|")
+            else -> true
+        }
+    }
 
     /** Dispatch a `line` op; null for an unrecognized name (SPEC 17.7 no-op). */
     fun lineOp(name: String, edit: ToolbarEdit): ToolbarEdit? = when (name) {
@@ -172,6 +206,20 @@ object ToolbarEdits {
         "demote" -> demote(edit)
         "move-up" -> moveUp(edit)
         "move-down" -> moveDown(edit)
+        "heading" -> heading(edit)
+        "todo" -> todo(edit)
+        "heading-1" -> setHeadingLevel(edit, 1, withTodo = false)
+        "heading-2" -> setHeadingLevel(edit, 2, withTodo = false)
+        "heading-3" -> setHeadingLevel(edit, 3, withTodo = false)
+        "heading-4" -> setHeadingLevel(edit, 4, withTodo = false)
+        "heading-5" -> setHeadingLevel(edit, 5, withTodo = false)
+        "heading-6" -> setHeadingLevel(edit, 6, withTodo = false)
+        "todo-1" -> setHeadingLevel(edit, 1, withTodo = true)
+        "todo-2" -> setHeadingLevel(edit, 2, withTodo = true)
+        "todo-3" -> setHeadingLevel(edit, 3, withTodo = true)
+        "todo-4" -> setHeadingLevel(edit, 4, withTodo = true)
+        "todo-5" -> setHeadingLevel(edit, 5, withTodo = true)
+        "todo-6" -> setHeadingLevel(edit, 6, withTodo = true)
         else -> null
     }
 
@@ -180,6 +228,94 @@ object ToolbarEdits {
         val start = text.lastIndexOf('\n', c - 1) + 1
         val end = text.indexOf('\n', c).let { if (it == -1) text.length else it }
         return start to end
+    }
+
+    /** Section depth at [lineStart]: current or nearest preceding heading's `*` count, else 1. */
+    private fun sectionDepth(text: String, lineStart: Int): Int {
+        var ls = lineStart
+        while (true) {
+            val le = text.indexOf('\n', ls).let { if (it == -1) text.length else it }
+            val stars = leadingHeadingStars(text.substring(ls, le))
+            if (stars > 0) return stars
+            if (ls == 0) return 1
+            ls = text.lastIndexOf('\n', ls - 2) + 1
+        }
+    }
+
+    /** SPEC 17.7 `heading`: insert at current section depth, or open a sibling below a non-blank heading. */
+    private fun heading(edit: ToolbarEdit): ToolbarEdit {
+        val text = edit.text
+        val cursor = edit.selStart.coerceIn(0, text.length)
+        val (ls, le) = lineBounds(text, cursor)
+        val line = text.substring(ls, le)
+        val stars = leadingHeadingStars(line)
+        if (stars == 0) {
+            val prefix = "*".repeat(sectionDepth(text, ls)) + " "
+            val newText = text.substring(0, ls) + prefix + text.substring(ls)
+            return ToolbarEdit.caret(newText, cursor + prefix.length)
+        }
+        val afterStars = line.substring(stars + 1)
+        val hasTodo = afterStars.startsWith("TODO ")
+        val title = if (hasTodo) afterStars.substring(5) else afterStars
+        if (title.isBlank()) {
+            val newLine = "*".repeat(stars) + " "
+            val newText = text.substring(0, ls) + newLine + text.substring(le)
+            return ToolbarEdit.caret(newText, ls + newLine.length)
+        }
+        val inserted = "\n" + "*".repeat(stars) + " "
+        val newText = text.substring(0, le) + inserted + text.substring(le)
+        return ToolbarEdit.caret(newText, le + inserted.length)
+    }
+
+    /** SPEC 17.7 `todo`: insert `<depth stars> TODO ` on a non-heading line, or toggle `TODO ` on a heading. */
+    private fun todo(edit: ToolbarEdit): ToolbarEdit {
+        val text = edit.text
+        val cursor = edit.selStart.coerceIn(0, text.length)
+        val (ls, le) = lineBounds(text, cursor)
+        val line = text.substring(ls, le)
+        val stars = leadingHeadingStars(line)
+        if (stars == 0) {
+            val prefix = "*".repeat(sectionDepth(text, ls)) + " TODO "
+            val newText = text.substring(0, ls) + prefix + text.substring(ls)
+            return ToolbarEdit.caret(newText, cursor + prefix.length)
+        }
+        val afterStars = line.substring(stars + 1)
+        return if (afterStars.startsWith("TODO ")) {
+            val newLine = line.substring(0, stars + 1) + afterStars.substring(5)
+            val newCaret = if (cursor <= ls + stars + 1) cursor
+            else (cursor - 5).coerceAtLeast(ls + stars + 1)
+            ToolbarEdit.caret(text.substring(0, ls) + newLine + text.substring(le), newCaret)
+        } else {
+            val newLine = line.substring(0, stars + 1) + "TODO " + afterStars
+            val newCaret = if (cursor < ls + stars + 1) cursor else cursor + 5
+            ToolbarEdit.caret(text.substring(0, ls) + newLine + text.substring(le), newCaret)
+        }
+    }
+
+    /** SPEC 17.7 `heading-N` / `todo-N`: set heading level to [level] without duplicating stars. */
+    private fun setHeadingLevel(edit: ToolbarEdit, level: Int, withTodo: Boolean): ToolbarEdit {
+        val text = edit.text
+        val cursor = edit.selStart.coerceIn(0, text.length)
+        val (ls, le) = lineBounds(text, cursor)
+        val line = text.substring(ls, le)
+        val targetStars = "*".repeat(level)
+        val stars = leadingHeadingStars(line)
+        if (stars == 0) {
+            val prefix = if (withTodo) "$targetStars TODO " else "$targetStars "
+            val newText = text.substring(0, ls) + prefix + text.substring(ls)
+            return ToolbarEdit.caret(newText, cursor + prefix.length)
+        }
+        val afterStars = line.substring(stars + 1)
+        val hasTodo = afterStars.startsWith("TODO ")
+        val rest = if (withTodo && !hasTodo) "TODO $afterStars" else afterStars
+        val newLine = "$targetStars $rest"
+        val shift = newLine.length - line.length
+        val minCaret = ls + level + 1 + if (withTodo || hasTodo) 5 else 0
+        val newCaret = (cursor + shift).coerceIn(ls, ls + newLine.length).let {
+            if (cursor >= ls + stars + 1) it.coerceAtLeast(minCaret.coerceAtMost(ls + newLine.length))
+            else it
+        }
+        return ToolbarEdit.caret(text.substring(0, ls) + newLine + text.substring(le), newCaret)
     }
 
     /** SPEC 17.7 promote: −1 outline step — two-or-more `*` FOLLOWED BY A
@@ -218,10 +354,7 @@ object ToolbarEdits {
         // de-indent any of them, so demote must be able to restore each. Each
         // marker must be FOLLOWED BY A SPACE, or emphasis like `*bold* text`
         // is misread as a bullet and silently indented.
-        val opensList = line.trimStart().let {
-            it.startsWith("- ") || it.startsWith("+ ") || it.startsWith("* ") ||
-                it.matches(Regex("""\d+[.)] .*"""))
-        }
+        val opensList = isListLine(line)
         val newLine = when {
             HEADING_1PLUS.containsMatchIn(line) -> "*$line"
             opensList -> "  $line"

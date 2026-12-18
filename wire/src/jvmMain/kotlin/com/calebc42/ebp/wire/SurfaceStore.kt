@@ -42,6 +42,8 @@ data class AppSurfaceAdmission(
     val builtins: Set<String>? = null,
     val features: Set<String>? = null,
     val nodeVocabulary: NodeVocabulary = EBP_NODE_VOCABULARY,
+    /** The exact member map from the same app profile as the node vocabulary. */
+    val memberSupport: ProfileMemberSupport? = null,
 )
 
 class SurfaceStore(
@@ -90,6 +92,8 @@ class SurfaceStore(
     private val offlineWakeConfigured: Boolean = false,
     /** Optional current app-target configuration for receiver-local toggles. */
     private val appAdmissionProvider: (() -> AppSurfaceAdmission)? = null,
+    /** Explicit app member support, including opt-in list-edge hooks. */
+    private val appMembers: ProfileMemberSupport? = null,
 ) {
 
     private fun appAdmission(): AppSurfaceAdmission =
@@ -98,6 +102,7 @@ class SurfaceStore(
             builtins = appBuiltins,
             features = appFeatures,
             nodeVocabulary = nodeVocabulary,
+            memberSupport = appMembers,
         )
 
     private class Record(
@@ -276,6 +281,7 @@ class SurfaceStore(
                             advertisedBuiltins = admission.builtins,
                             advertisedFeatures = admission.features,
                             nodeVocabulary = admission.nodeVocabulary,
+                            advertisedMembers = admission.memberSupport,
                             offlineWakeGranted = offlineWakeConfigured,
                         )
                             .also {
@@ -292,6 +298,7 @@ class SurfaceStore(
                                         admission.builtins,
                                         admission.features,
                                         admission.nodeVocabulary,
+                                        advertisedMembers = admission.memberSupport,
                                         offlineWakeGranted = offlineWakeConfigured,
                                     )
                                 }
@@ -499,6 +506,29 @@ class SurfaceStore(
     /** The accepted snapshot for a present surface, for rendering. */
     fun spec(surface: String): JsonObject? =
         records[surface]?.takeIf { it.present }?.spec
+
+    /** SPEC 13.9: reconstruct an ordinary update without mutating accepted state.
+     * The caller must serialize admission with other surface mutations and pass
+     * this result through the ordinary update/editor/durability path.
+     */
+    fun sectionUpdate(surface: String, revision: Long, baseRevision: Long,
+                      replacements: JsonArray): JsonObject {
+        val record = records[surface]?.takeIf { it.present }
+            ?: throw ContentInvalid("surface", "no present snapshot to patch")
+        if (baseRevision != record.revision)
+            throw ContentInvalid("base_revision", "accepted revision differs")
+        val authored = record.authoredSpec ?: record.spec!!
+        val patched = SectionPatch.apply(authored, replacements)
+        return buildJsonObject {
+            put("surface", surface)
+            put("revision", revision)
+            put("spec", patched)
+            record.data?.let { put("data", it) }
+            record.staleSpec?.let { put("stale_spec", it) }
+            record.staleAfterSeconds?.let { put("stale_after_s", it) }
+            record.currentView?.let { put("current_view", it) }
+        }
+    }
 
     /** SPEC 13.8: the data document of a present surface; null without one. */
     fun data(surface: String): JsonObject? =
@@ -897,6 +927,7 @@ class SurfaceStore(
                 advertisedBuiltins = admission.builtins,
                 advertisedFeatures = admission.features,
                 nodeVocabulary = admission.nodeVocabulary,
+                advertisedMembers = admission.memberSupport,
                 offlineWakeGranted = offlineWakeGranted)
             reset = resetIds?.let { SpecValidator.validateResetIds(it, statefuls) }
                 ?: emptySet()
@@ -909,6 +940,7 @@ class SurfaceStore(
                 maxCaptureFields, maxChartPoints, maxCanvasOps,
                 maxRichSpans, maxTableCells, admission.nodeTypes, admission.builtins,
                 admission.features, admission.nodeVocabulary,
+                advertisedMembers = admission.memberSupport,
                 offlineWakeGranted = offlineWakeGranted) }
             isMultiView = "views" in spec
             if (currentView != null) {
@@ -1301,8 +1333,42 @@ class SurfaceStore(
                 node.reqArr("variants").any {
                     (it as? JsonObject)?.stringOrNull("value") == value.content
                 }
-            else -> false
+            else -> compatibleExtensionState(node, value)
         }
+
+    private fun compatibleExtensionState(node: JsonObject, value: JsonElement?): Boolean {
+        val type = node.reqString("t")
+        val member = nodeVocabulary.statefulWhenPresent[type] ?: return false
+        if (member !in node || value == null) return false
+        val typed = nodeVocabulary.extensionSchemas[type] ?: return false
+        val schema = typed.required[member] ?: typed.optional[member] ?: return false
+        return matchesExtensionValueSchema(value, schema)
+    }
+
+    private fun matchesExtensionValueSchema(
+        value: JsonElement,
+        schema: ExtensionValueSchema,
+    ): Boolean = when (schema) {
+        ExtensionValueSchema.BooleanValue -> isJsonBoolean(value)
+        is ExtensionValueSchema.IntegerValue ->
+            integralLongOrNull(value)?.let { it in schema.minimum..schema.maximum } == true
+        is ExtensionValueSchema.NumberValue ->
+            jsonNumberOrNull(value)?.let {
+                it.isFinite() && it >= schema.minimum && it <= schema.maximum
+            } == true
+        is ExtensionValueSchema.StringValue ->
+            (value as? JsonPrimitive)?.takeIf { it.isString }?.content?.let {
+                it.length in schema.minimumLength..schema.maximumLength
+            } == true
+        is ExtensionValueSchema.EnumValue ->
+            (value as? JsonPrimitive)?.takeIf { it.isString }?.content in schema.values
+        is ExtensionValueSchema.ArrayValue ->
+            (value as? JsonArray)?.let { arr ->
+                arr.size in schema.minimumItems..schema.maximumItems &&
+                    arr.all { matchesExtensionValueSchema(it, schema.items) }
+            } == true
+        else -> false
+    }
 
     companion object {
         /** SPEC 14.1: the authored/default logical value of a stateful node —

@@ -65,12 +65,18 @@ object CapabilityCatalog {
     private val RINGER_MODES = setOf("normal", "vibrate", "silent")
     private val DND_MODES = setOf("on", "off", "priority")
     private val INTENT_MODES = setOf("activity", "broadcast", "service")
+    private val FILE_OPEN_MODES = setOf("view", "send")
     private val TRANSPORTS = setOf("wifi", "cellular", "ethernet", "vpn", "bluetooth")
+    private val STEP_SOURCES = setOf("health_connect", "sensor", "combined")
     private val IDENTIFIER = Regex("[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
+    private val MIME_TYPE = Regex("[A-Za-z0-9][A-Za-z0-9!#\$&^_.+-]{0,63}/[A-Za-z0-9][A-Za-z0-9!#\$&^_.+-]{0,63}")
+    const val MAX_FILE_CHUNK_BYTES: Int = 2_097_152
+    const val MAX_STAGED_FILE_BYTES: Long = 67_108_864L
 
     /** Caps whose Args this build validates and can therefore accept. */
     val VALIDATED = setOf(
-        "settings.open", "intent.start", "app.launch", "apps.list",
+        "settings.open", "intent.start", "app.launch", "apps.list", "usage.stats",
+        "calendar.events", "health.steps", "file.stage", "file.open",
         "shortcut.pin", "shortcuts.set", "vibrate", "tts.speak",
         "volume.set", "ringer.mode", "flashlight", "media.key",
         "clipboard.read", "screen.keep_on", "brightness.set", "dnd.set",
@@ -102,6 +108,23 @@ object CapabilityCatalog {
                 if ("cursor" in args) boundedString(args, "cursor", 512)
                 if ("limit" in args) intArg(args, "limit", 1, 256)
             }
+            "usage.stats", "calendar.events" -> {
+                closed(args, "start_ms", "end_ms", "limit")
+                val startMs = intArg(args, "start_ms", 0, Long.MAX_VALUE)
+                val endMs = intArg(args, "end_ms", 1, Long.MAX_VALUE)
+                if (startMs >= endMs)
+                    throw ContentInvalid("args.end_ms", "must be greater than start_ms")
+                if ("limit" in args) intArg(args, "limit", 1, 100)
+            }
+            "health.steps" -> {
+                closed(args, "start_ms", "end_ms")
+                val startMs = intArg(args, "start_ms", 0, Long.MAX_VALUE)
+                val endMs = intArg(args, "end_ms", 1, Long.MAX_VALUE)
+                if (startMs >= endMs)
+                    throw ContentInvalid("args.end_ms", "must be greater than start_ms")
+            }
+            "file.stage" -> validateFileStage(args)
+            "file.open" -> validateFileOpen(args)
             "shortcut.pin" -> validateShortcut(args, "args", context)
             "shortcuts.set" -> validateShortcuts(args, context)
             "vibrate" -> validateVibrate(args)
@@ -140,6 +163,9 @@ object CapabilityCatalog {
     ) {
         when (cap) {
             "apps.list" -> validateAppsResult(result)
+            "usage.stats" -> validateUsageStatsResult(result)
+            "calendar.events" -> validateCalendarEventsResult(result)
+            "health.steps" -> validateHealthStepsResult(result)
             "shortcut.pin" -> {
                 closedResult(result, "updated")
                 result.boolOrNull("updated")
@@ -163,12 +189,64 @@ object CapabilityCatalog {
                 }
             }
             "state.get" -> validateStateResult(result, context.stateTypes)
-            "settings.open", "intent.start", "app.launch", "vibrate",
-            "tts.speak", "ringer.mode", "flashlight", "media.key",
+            "settings.open", "intent.start", "app.launch", "file.stage", "file.open",
+            "vibrate", "tts.speak", "ringer.mode", "flashlight", "media.key",
             "screen.keep_on", "brightness.set", "dnd.set", "trigger.fire" ->
                 closedResult(result)
             else -> throw ContentInvalid("cap", "capability not validated by this build")
         }
+    }
+
+    private fun validateFileStage(args: JsonObject) {
+        closed(args, "id", "offset", "data_base64")
+        identifier(args, "id")
+        val offset = intArg(args, "offset", 0, MAX_STAGED_FILE_BYTES)
+        val decoded = decodeStandardBase64(args, "data_base64", MAX_FILE_CHUNK_BYTES)
+        if (offset + decoded.size.toLong() > MAX_STAGED_FILE_BYTES) {
+            throw ContentInvalid("args.data_base64", "staged file exceeds $MAX_STAGED_FILE_BYTES bytes")
+        }
+    }
+
+    private fun validateFileOpen(args: JsonObject) {
+        closed(args, "name", "mime", "mode", "title", "data_base64", "staged_id")
+        val name = boundedString(args, "name", 255)
+        if (name == "." || name == ".." || '/' in name || '\\' in name || '\u0000' in name) {
+            throw ContentInvalid("args.name", "must be a single safe filename")
+        }
+        val mime = boundedString(args, "mime", 127)
+        if (!MIME_TYPE.matches(mime)) {
+            throw ContentInvalid("args.mime", "must be a valid type/subtype")
+        }
+        if ("mode" in args) enumArg(args, "mode", FILE_OPEN_MODES)
+        if ("title" in args) boundedString(args, "title", 256)
+        val hasData = "data_base64" in args
+        val hasStaged = "staged_id" in args
+        if (hasData == hasStaged) {
+            throw ContentInvalid("args", "requires exactly one of data_base64 or staged_id")
+        }
+        if (hasData) {
+            decodeStandardBase64(args, "data_base64", MAX_FILE_CHUNK_BYTES)
+        } else {
+            identifier(args, "staged_id")
+        }
+    }
+
+    private fun decodeStandardBase64(args: JsonObject, key: String, maxBytes: Int): ByteArray {
+        val encoded = args.stringOrNull(key)
+            ?: throw ContentInvalid("args.$key", "must be standard padded base64")
+        val decoded = try {
+            if (encoded.length % 4 != 0) throw IllegalArgumentException()
+            Base64.getDecoder().decode(encoded)
+        } catch (_: IllegalArgumentException) {
+            throw ContentInvalid("args.$key", "must be standard padded base64")
+        }
+        if (Base64.getEncoder().encodeToString(decoded) != encoded) {
+            throw ContentInvalid("args.$key", "must be standard padded base64")
+        }
+        if (decoded.size > maxBytes) {
+            throw ContentInvalid("args.$key", "exceeds $maxBytes decoded bytes")
+        }
+        return decoded
     }
 
     private fun validateIntent(args: JsonObject) {
@@ -322,6 +400,117 @@ object CapabilityCatalog {
             if (apps.isEmpty() || cursor != previous)
                 throw ContentInvalid("result.next_cursor", "must equal the final returned package")
         }
+    }
+
+    private fun validateUsageStatsResult(result: JsonObject) {
+        closedResult(result, "total_ms", "total_launches", "apps")
+        resultInteger(result, "total_ms", 0, Long.MAX_VALUE)
+        if ("total_launches" in result) {
+            resultInteger(result, "total_launches", 0, Long.MAX_VALUE)
+        }
+        val apps = result.arrOrNull("apps")
+            ?: throw ContentInvalid("result.apps", "must be an array")
+        if (apps.size > 100)
+            throw ContentInvalid("result.apps", "exceeds maximum limit 100")
+        val seenPackages = HashSet<String>()
+        var previousForegroundMs: Long? = null
+        var previousPackage: String? = null
+        apps.forEachIndexed { index, value ->
+            val app = value as? JsonObject
+                ?: throw ContentInvalid("result.apps[$index]", "must be an object")
+            val path = "result.apps[$index]"
+            closedAt(app, path, "package", "label", "foreground_ms", "launch_count")
+            val packageName = boundedStringAt(app, path, "package", 512)
+            boundedStringAt(app, path, "label", 1024)
+            val foregroundMs = integerAt(app, path, "foreground_ms", 1, Long.MAX_VALUE)
+            if ("launch_count" in app) {
+                integerAt(app, path, "launch_count", 0, Long.MAX_VALUE)
+            }
+            if (!seenPackages.add(packageName))
+                throw ContentInvalid("$path.package", "duplicate package")
+            val priorMs = previousForegroundMs
+            val priorPkg = previousPackage
+            if (priorMs != null && priorPkg != null) {
+                if (foregroundMs > priorMs ||
+                    (foregroundMs == priorMs && compareUnicodeCodePoints(packageName, priorPkg) <= 0)) {
+                    throw ContentInvalid(
+                        path,
+                        "apps must be sorted by descending foreground_ms, then ascending package",
+                    )
+                }
+            }
+            previousForegroundMs = foregroundMs
+            previousPackage = packageName
+        }
+    }
+
+    private fun validateCalendarEventsResult(result: JsonObject) {
+        closedResult(result, "events")
+        val events = result.arrOrNull("events")
+            ?: throw ContentInvalid("result.events", "must be an array")
+        if (events.size > 100)
+            throw ContentInvalid("result.events", "exceeds maximum limit 100")
+        var previousBeginMs: Long? = null
+        var previousEndMs: Long? = null
+        var previousEventId: Long? = null
+        events.forEachIndexed { index, value ->
+            val ev = value as? JsonObject
+                ?: throw ContentInvalid("result.events[$index]", "must be an object")
+            val path = "result.events[$index]"
+            closedAt(
+                ev,
+                path,
+                "event_id",
+                "title",
+                "calendar_id",
+                "calendar_name",
+                "begin_ms",
+                "end_ms",
+                "all_day",
+                "location",
+            )
+            val eventId = integerAt(ev, path, "event_id", 0, Long.MAX_VALUE)
+            boundedStringAt(ev, path, "title", 1024)
+            boundedStringAt(ev, path, "calendar_id", 1024)
+            boundedStringAt(ev, path, "calendar_name", 1024)
+            val beginMs = integerAt(ev, path, "begin_ms", 0, Long.MAX_VALUE)
+            val endMs = integerAt(ev, path, "end_ms", 0, Long.MAX_VALUE)
+            if (beginMs > endMs)
+                throw ContentInvalid("$path.end_ms", "must be >= begin_ms")
+            ev.boolOrNull("all_day")
+                ?: throw ContentInvalid("$path.all_day", "must be a boolean")
+            if ("location" in ev) {
+                boundedStringAt(ev, path, "location", 1024)
+            }
+            val priorBegin = previousBeginMs
+            val priorEnd = previousEndMs
+            val priorId = previousEventId
+            if (priorBegin != null && priorEnd != null && priorId != null) {
+                val outOfOrder =
+                    beginMs < priorBegin ||
+                        (beginMs == priorBegin && endMs < priorEnd) ||
+                        (beginMs == priorBegin && endMs == priorEnd && eventId < priorId)
+                if (outOfOrder) {
+                    throw ContentInvalid(
+                        path,
+                        "events must be sorted by ascending begin_ms, end_ms, event_id",
+                    )
+                }
+            }
+            previousBeginMs = beginMs
+            previousEndMs = endMs
+            previousEventId = eventId
+        }
+    }
+
+    private fun validateHealthStepsResult(result: JsonObject) {
+        closedResult(result, "steps", "sensor_steps", "source")
+        resultInteger(result, "steps", 0, Long.MAX_VALUE)
+        resultInteger(result, "sensor_steps", 0, Long.MAX_VALUE)
+        val source = result.stringOrNull("source")
+            ?: throw ContentInvalid("result.source", "must be a string")
+        if (source !in STEP_SOURCES)
+            throw ContentInvalid("result.source", "must be health_connect, sensor, or combined")
     }
 
     /** SPEC 20.3 orders package strings by Unicode code point, not UTF-16 unit. */
